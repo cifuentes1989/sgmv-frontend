@@ -1,18 +1,54 @@
 /* eslint-disable */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useContext } from 'react';
+import AuthContext from '../../context/AuthContext';
 import api from '../../api/axios';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
+// Función auxiliar experta: extrae los datos directo del JWT por si AuthContext tarda o localStorage está vacío
+const decodificarTokenSeguro = () => {
+    try {
+        const token = localStorage.getItem('token');
+        if (!token) return {};
+        const base64Url = token.split('.')[1];
+        const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+        const payload = JSON.parse(window.atob(base64));
+        return payload.user || payload.usuario || payload || {};
+    } catch (e) {
+        return {};
+    }
+};
+
 const ArchivoDashboard = () => {
-    const userStr = localStorage.getItem('user');
-    const user = userStr ? JSON.parse(userStr) : { nombre_completo: 'Usuario Archivo', rol: 'Archivo', sede_id: null };
+    const authContext = useContext(AuthContext);
+    const contextUser = authContext?.user || {};
 
-    const esAdmin = user.rol === 'Admin';
-    // Si es Archivo, queda amarrado a su sede_id. Si es Admin, empieza viendo 'todas'.
-    const sedeInicial = esAdmin ? 'todas' : (user.sede_id ? String(user.sede_id) : 'todas');
+    let localUser = {};
+    try {
+        const raw = localStorage.getItem('user');
+        if (raw) localUser = JSON.parse(raw);
+    } catch (e) { localUser = {}; }
 
-    const [sedeFiltro, setSedeFiltro] = useState(sedeInicial);
+    const tokenUser = decodificarTokenSeguro();
+
+    // Unificamos las 3 fuentes para obtener siempre el rol y sede reales
+    const rolReal = contextUser.rol || localUser.rol || tokenUser.rol || 'Archivo';
+    const sedeIdReal = contextUser.sede_id || localUser.sede_id || tokenUser.sede_id || null;
+    const nombreReal =
+        contextUser.nombre_completo ||
+        contextUser.nombre ||
+        localUser.nombre_completo ||
+        localUser.nombre ||
+        tokenUser.nombre_completo ||
+        tokenUser.nombre ||
+        'Encargado de Archivo';
+
+    const esAdmin = rolReal === 'Admin';
+
+    // REGLA ESTRICTA: Si NO es Admin, queda bloqueado a su sedeIdReal sin opción a ver 'todas'
+    const [sedeFiltroAdmin, setSedeFiltroAdmin] = useState('todas');
+    const sedeEfectiva = esAdmin ? sedeFiltroAdmin : (sedeIdReal ? String(sedeIdReal) : 'sin_sede');
+
     const [solicitudes, setSolicitudes] = useState([]);
     const [filtroTexto, setFiltroTexto] = useState('');
     const [tabActiva, setTabActiva] = useState('ingreso'); // 'ingreso' | 'salida' | 'historial'
@@ -22,32 +58,39 @@ const ArchivoDashboard = () => {
         if (nombreTexto) return nombreTexto;
         if (Number(id) === 1) return 'Florencia';
         if (Number(id) === 2) return 'Popayán';
-        return 'General';
+        return 'Sin Sede';
     };
 
-    const nombreSedeUsuario = Number(user.sede_id) === 1 ? 'Florencia' : Number(user.sede_id) === 2 ? 'Popayán' : 'Todas las Sedes';
+    const nombreSedeUsuario =
+        Number(sedeIdReal) === 1 ? 'Florencia' :
+        Number(sedeIdReal) === 2 ? 'Popayán' :
+        esAdmin ? 'Administración Global' : 'Sin Sede Asignada';
 
     const cargarDatos = async () => {
+        // Si es un usuario de Archivo mal configurado sin sede_id en BD, por seguridad no mostramos nada mezclado
+        if (!esAdmin && sedeEfectiva === 'sin_sede') {
+            setSolicitudes([]);
+            return;
+        }
+
         try {
-            // Enviamos sede_id al backend para optimizar la consulta
-            const res = await api.get(`/admin/solicitudes/todas?sede_id=${sedeFiltro}`);
+            const res = await api.get(`/admin/solicitudes/todas?sede_id=${sedeEfectiva}`);
             const dataSegura = Array.isArray(res.data) ? res.data : [];
 
-            // DOBLE CANDADO DE SEGURIDAD POR SEDE:
-            // Garantiza que cada sede vea estrictamente sus vehículos incluso si el backend devuelve todos
+            // FILTRO ESTRICTO EN MEMORIA (Doble candado por si el backend devuelve sedes mezcladas)
             const dataFiltradaPorSede = dataSegura.filter(s => {
-                if (sedeFiltro === 'todas') return true;
+                if (esAdmin && sedeEfectiva === 'todas') return true;
 
-                // Verificación por ID numérico de sede (si viene en el objeto)
+                // 1. Validar por sede_id numérico
                 if (s.sede_id !== undefined && s.sede_id !== null) {
-                    return String(s.sede_id) === String(sedeFiltro);
+                    return String(s.sede_id) === String(sedeEfectiva);
                 }
 
-                // Verificación de respaldo por nombre de sede (Florencia = 1, Popayán = 2)
+                // 2. Respaldo por texto del nombre de la sede
                 const nombreSedeTicket = (s.nombre_sede || s.sede || '').toLowerCase();
-                if (String(sedeFiltro) === '1') return nombreSedeTicket.includes('florencia');
-                if (String(sedeFiltro) === '2') return nombreSedeTicket.includes('popay');
-                return true;
+                if (String(sedeEfectiva) === '1') return nombreSedeTicket.includes('florencia');
+                if (String(sedeEfectiva) === '2') return nombreSedeTicket.includes('popay');
+                return false;
             });
 
             setSolicitudes(dataFiltradaPorSede);
@@ -59,7 +102,7 @@ const ArchivoDashboard = () => {
 
     useEffect(() => {
         cargarDatos();
-    }, [sedeFiltro]);
+    }, [sedeEfectiva]);
 
     // --- LÓGICA DE PDF INTERNO ---
     const generarOrdenAutorizadaPDF = (solicitud) => {
@@ -257,16 +300,15 @@ const ArchivoDashboard = () => {
                         Módulo de Recepción y Cierre Documental {!esAdmin && `— Sede ${nombreSedeUsuario}`}
                     </h2>
                     <span style={{ fontSize: '0.85rem', color: '#666' }}>
-                        Responsable: <strong>{user.nombre_completo || user.nombre || 'Archivo'}</strong> | Sede asignada: <strong>{nombreSedeUsuario}</strong>
+                        Responsable: <strong>{nombreReal}</strong> | Sede asignada: <strong>{nombreSedeUsuario}</strong>
                     </span>
                 </div>
 
-                {/* Si entra un Admin, puede alternar entre Florencia y Popayán; si es rol Archivo, ve fija su sede */}
                 {esAdmin ? (
                     <div>
                         <select
-                            value={sedeFiltro}
-                            onChange={(e) => setSedeFiltro(e.target.value)}
+                            value={sedeFiltroAdmin}
+                            onChange={(e) => setSedeFiltroAdmin(e.target.value)}
                             style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #ccc', fontWeight: 'bold', backgroundColor: '#fff3e0', color: '#e65100' }}
                         >
                             <option value="todas">🌎 Ver Todas las Sedes</option>
@@ -281,55 +323,58 @@ const ArchivoDashboard = () => {
                 )}
             </header>
 
-            <article style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
-                
-                {/* BARRA DE BÚSQUEDA */}
-                <div style={{ marginBottom: '18px' }}>
-                    <input
-                        type="search"
-                        placeholder="🔍 Buscar placa (ej. IZC151), vehículo o ID del ticket..."
-                        value={filtroTexto}
-                        onChange={(e) => setFiltroTexto(e.target.value)}
-                        style={{ width: '100%', padding: '12px 15px', borderRadius: '8px', border: '1px solid #ccc', fontSize: '0.95rem', boxSizing: 'border-box', backgroundColor: '#f9f9f9' }}
-                    />
+            {!esAdmin && sedeEfectiva === 'sin_sede' ? (
+                <div style={{ backgroundColor: '#ffebee', color: '#c62828', padding: '20px', borderRadius: '12px', textAlign: 'center', fontWeight: 'bold' }}>
+                    ⚠️ Tu usuario no tiene una sede asignada (Florencia o Popayán). Solicita al Administrador asignarte una sede para ver tus expedientes.
                 </div>
+            ) : (
+                <article style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
+                    
+                    <div style={{ marginBottom: '18px' }}>
+                        <input
+                            type="search"
+                            placeholder="🔍 Buscar placa (ej. BYS860), vehículo o ID del ticket..."
+                            value={filtroTexto}
+                            onChange={(e) => setFiltroTexto(e.target.value)}
+                            style={{ width: '100%', padding: '12px 15px', borderRadius: '8px', border: '1px solid #ccc', fontSize: '0.95rem', boxSizing: 'border-box', backgroundColor: '#f9f9f9' }}
+                        />
+                    </div>
 
-                {/* PESTAÑAS */}
-                <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', borderBottom: '2px solid #eee', paddingBottom: '10px', overflowX: 'auto' }}>
-                    <button
-                        onClick={() => setTabActiva('ingreso')}
-                        style={{ flex: 1, padding: '10px 15px', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap', backgroundColor: tabActiva === 'ingreso' ? '#e65100' : '#f5f5f5', color: tabActiva === 'ingreso' ? 'white' : '#555' }}
-                    >
-                        📝 Falta Ingreso ({pendientesIngreso.length})
-                    </button>
-                    <button
-                        onClick={() => setTabActiva('salida')}
-                        style={{ flex: 1, padding: '10px 15px', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap', backgroundColor: tabActiva === 'salida' ? '#1565c0' : '#f5f5f5', color: tabActiva === 'salida' ? 'white' : '#555' }}
-                    >
-                        ⏳ Esperando Salida ({pendientesSalida.length})
-                    </button>
-                    <button
-                        onClick={() => setTabActiva('historial')}
-                        style={{ flex: 1, padding: '10px 15px', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap', backgroundColor: tabActiva === 'historial' ? '#2e7d32' : '#f5f5f5', color: tabActiva === 'historial' ? 'white' : '#555' }}
-                    >
-                        📁 Historial Cerrados ({historialCerrado.length})
-                    </button>
-                </div>
+                    <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', borderBottom: '2px solid #eee', paddingBottom: '10px', overflowX: 'auto' }}>
+                        <button
+                            onClick={() => setTabActiva('ingreso')}
+                            style={{ flex: 1, padding: '10px 15px', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap', backgroundColor: tabActiva === 'ingreso' ? '#e65100' : '#f5f5f5', color: tabActiva === 'ingreso' ? 'white' : '#555' }}
+                        >
+                            📝 Falta Ingreso ({pendientesIngreso.length})
+                        </button>
+                        <button
+                            onClick={() => setTabActiva('salida')}
+                            style={{ flex: 1, padding: '10px 15px', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap', backgroundColor: tabActiva === 'salida' ? '#1565c0' : '#f5f5f5', color: tabActiva === 'salida' ? 'white' : '#555' }}
+                        >
+                            ⏳ Esperando Salida ({pendientesSalida.length})
+                        </button>
+                        <button
+                            onClick={() => setTabActiva('historial')}
+                            style={{ flex: 1, padding: '10px 15px', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap', backgroundColor: tabActiva === 'historial' ? '#2e7d32' : '#f5f5f5', color: tabActiva === 'historial' ? 'white' : '#555' }}
+                        >
+                            📁 Historial Cerrados ({historialCerrado.length})
+                        </button>
+                    </div>
 
-                {/* LISTA DE EXPEDIENTES */}
-                <div>
-                    {listaActual.length > 0 ? listaActual.map(s => (
-                        <TarjetaSolicitud key={s.id} s={s} isHistorial={tabActiva === 'historial'} />
-                    )) : (
-                        <div style={{ textAlign: 'center', padding: '40px', backgroundColor: '#f9f9f9', borderRadius: '12px' }}>
-                            <p style={{ color: '#888', fontSize: '1.05rem', margin: 0 }}>
-                                {filtroTexto ? 'No se encontraron expedientes con esa búsqueda en esta sede.' : '🎉 No hay expedientes pendientes en esta bandeja.'}
-                            </p>
-                        </div>
-                    )}
-                </div>
+                    <div>
+                        {listaActual.length > 0 ? listaActual.map(s => (
+                            <TarjetaSolicitud key={s.id} s={s} isHistorial={tabActiva === 'historial'} />
+                        )) : (
+                            <div style={{ textAlign: 'center', padding: '40px', backgroundColor: '#f9f9f9', borderRadius: '12px' }}>
+                                <p style={{ color: '#888', fontSize: '1.05rem', margin: 0 }}>
+                                    {filtroTexto ? 'No se encontraron expedientes con esa búsqueda en esta sede.' : `🎉 No hay expedientes en esta bandeja para ${nombreSedeUsuario}.`}
+                                </p>
+                            </div>
+                        )}
+                    </div>
 
-            </article>
+                </article>
+            )}
         </main>
     );
 };
