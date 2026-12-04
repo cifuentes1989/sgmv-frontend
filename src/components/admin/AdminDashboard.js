@@ -6,7 +6,7 @@ import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, Title, Toolti
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import EstadoFlota from './EstadoFlota';
-import ArchivoDashboard from '../archivo/ArchivoDashboard'; // Reutilizamos el módulo oficial de 2 pasos
+import ArchivoDashboard from '../archivo/ArchivoDashboard';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend, ArcElement);
 
@@ -18,7 +18,7 @@ const AdminDashboard = () => {
     const [usuarios, setUsuarios] = useState([]);
     const [vehiculos, setVehiculos] = useState([]);
     const [solicitudes, setSolicitudes] = useState([]);
-    const [sedes, setSedes] = useState([]);
+    const [sedes, setSedes] = useState([{ id: 1, nombre: 'Florencia' }, { id: 2, nombre: 'Popayán' }]);
     
     const [filtroSede, setFiltroSede] = useState('todas');
     const [datosInforme, setDatosInforme] = useState(null);
@@ -31,18 +31,21 @@ const AdminDashboard = () => {
     const [nuevoUsuario, setNuevoUsuario] = useState({ nombre_completo: '', email: '', password: '', rol: 'Conductor', sede_id: '' });
     const [nuevoVehiculo, setNuevoVehiculo] = useState({ nombre: '', placa: '', marca: '', modelo: '', sede_id: '' });
 
+    // Estados de protección anti-doble clic y modal de contraseña
+    const [procesandoAccion, setProcesandoAccion] = useState(false);
+    const [modalPassword, setModalPassword] = useState({ abierto: false, usuario: null, nuevaPassword: '' });
+
     const cargarDatos = async () => {
         try {
-            if (sedes.length === 0) setSedes([{id: 1, nombre: 'Florencia'}, {id: 2, nombre: 'Popayán'}]);
             if (vista === 'informes' && !datosInforme) {
                 const res = await api.get('/admin/informes/datos');
                 setDatosInforme(res.data);
             } else if (vista === 'usuarios') {
                 const res = await api.get('/admin/usuarios');
-                setUsuarios(res.data);
+                setUsuarios(Array.isArray(res.data) ? res.data : []);
             } else if (vista === 'vehiculos') {
                 const res = await api.get('/vehiculos');
-                setVehiculos(res.data);
+                setVehiculos(Array.isArray(res.data) ? res.data : []);
             } else if (vista === 'solicitudes') {
                 const res = await api.get(`/admin/solicitudes/todas?sede_id=${filtroSede}`);
                 setSolicitudes(Array.isArray(res.data) ? res.data : []);
@@ -54,7 +57,122 @@ const AdminDashboard = () => {
         cargarDatos();
     }, [vista, filtroSede]);
 
-    // --- FILTROS INTELIGENTES ---
+    // --- GESTIÓN AVANZADA DE USUARIOS (FASE 1) ---
+    const handleCrearUsuario = async (e) => {
+        e.preventDefault();
+        if (procesandoAccion) return;
+        setProcesandoAccion(true);
+        try {
+            await api.post('/admin/usuarios', nuevoUsuario);
+            alert('✅ Usuario creado con éxito');
+            setNuevoUsuario({ nombre_completo: '', email: '', password: '', rol: 'Conductor', sede_id: '' });
+            await cargarDatos();
+        } catch (error) {
+            alert(`Error: ${error.response?.data?.msg || error.message}`);
+        } finally {
+            setProcesandoAccion(false);
+        }
+    };
+
+    const handleToggleEstadoUsuario = async (u) => {
+        if (procesandoAccion) return;
+        const nuevoEstado = !u.activo;
+        const accionTexto = nuevoEstado ? 'REACTIVAR' : 'DESACTIVAR';
+        if (!window.confirm(`¿Deseas ${accionTexto} el acceso al sistema para ${u.nombre_completo}?`)) return;
+
+        setProcesandoAccion(true);
+        try {
+            await api.put(`/admin/usuarios/${u.id}/estado`, { activo: nuevoEstado });
+            await cargarDatos();
+        } catch (error) {
+            alert(error.response?.data?.msg || 'Error al cambiar el estado del usuario.');
+        } finally {
+            setProcesandoAccion(false);
+        }
+    };
+
+    const handleGuardarNuevaPassword = async (e) => {
+        e.preventDefault();
+        if (procesandoAccion || !modalPassword.usuario) return;
+        if (modalPassword.nuevaPassword.trim().length < 5) {
+            return alert('La contraseña debe tener mínimo 5 caracteres.');
+        }
+
+        setProcesandoAccion(true);
+        try {
+            const res = await api.put(`/admin/usuarios/${modalPassword.usuario.id}/password`, {
+                nuevaPassword: modalPassword.nuevaPassword
+            });
+            alert(`✅ ${res.data.msg}`);
+            setModalPassword({ abierto: false, usuario: null, nuevaPassword: '' });
+        } catch (error) {
+            alert(error.response?.data?.msg || 'Error al actualizar la contraseña.');
+        } finally {
+            setProcesandoAccion(false);
+        }
+    };
+
+    const handleActualizarRolSede = async (usuarioObj, nuevoRol, nuevaSedeId) => {
+        if (procesandoAccion) return;
+        setProcesandoAccion(true);
+        try {
+            await api.put(`/admin/usuarios/${usuarioObj.id}/rol-sede`, {
+                rol: nuevoRol,
+                sede_id: nuevaSedeId
+            });
+            await cargarDatos();
+        } catch (error) {
+            alert('Error al actualizar rol o sede del usuario.');
+        } finally {
+            setProcesandoAccion(false);
+        }
+    };
+
+    // --- GESTIÓN DE VEHÍCULOS ---
+    const handleCrearVehiculo = async (e) => {
+        e.preventDefault();
+        if (procesandoAccion) return;
+        setProcesandoAccion(true);
+        try {
+            await api.post('/vehiculos', nuevoVehiculo);
+            alert('✅ Vehículo creado con éxito');
+            setNuevoVehiculo({ nombre: '', placa: '', marca: '', modelo: '', sede_id: '' });
+            await cargarDatos();
+        } catch (error) {
+            alert(`Error: ${error.response?.data?.msg || error.message}`);
+        } finally {
+            setProcesandoAccion(false);
+        }
+    };
+
+    const handleCambiarSedeVehiculo = async (vehiculoId, nuevaSedeId) => {
+        if (procesandoAccion) return;
+        setProcesandoAccion(true);
+        try {
+            await api.put(`/vehiculos/${vehiculoId}/sede`, { sede_id: nuevaSedeId });
+            await cargarDatos();
+        } catch (error) {
+            alert('Error al cambiar la sede del vehículo');
+        } finally {
+            setProcesandoAccion(false);
+        }
+    };
+
+    // --- INFORMES Y EXPORTACIONES ---
+    const generarInforme = async () => {
+        if (!fechas.inicio || !fechas.fin) return alert("Por favor, selecciona un rango de fechas.");
+        if (procesandoAccion) return;
+        setProcesandoAccion(true);
+        try {
+            const res = await api.get(`/admin/informes/datos?fecha_inicio=${fechas.inicio}&fecha_fin=${fechas.fin}&sede_id=${filtroSede}`);
+            setDatosInforme(res.data);
+        } catch (error) {
+            alert("No se pudo generar el informe.");
+        } finally {
+            setProcesandoAccion(false);
+        }
+    };
+
     const solicitudesFiltradas = solicitudes.filter(s => {
         const termino = busquedaSolicitud.toLowerCase();
         return (
@@ -66,11 +184,10 @@ const AdminDashboard = () => {
         );
     });
 
-    // --- EXPORTAR A EXCEL (CSV ACTUALIZADO CON SOPORTES DE INGRESO Y SALIDA) ---
     const exportarAExcel = () => {
         if (solicitudesFiltradas.length === 0) return alert("No hay datos para exportar.");
         
-        let csvContent = "data:text/csv;charset=utf-8,\uFEFF"; // \uFEFF corrige tildes en Excel
+        let csvContent = "data:text/csv;charset=utf-8,\uFEFF";
         csvContent += "ID,Placa,Conductor,Sede,Estado,Inoperativo,Fecha Solicitud,Falla Reportada,Tecnico,Diagnostico,Trabajo Realizado,Fecha Cierre,Soporte Ingreso,Soporte Salida / Factura\n";
         
         solicitudesFiltradas.forEach(s => {
@@ -105,7 +222,6 @@ const AdminDashboard = () => {
         document.body.removeChild(link);
     };
 
-    // --- EXPORTAR A PDF (TABULAR CON INDICADOR DE SOPORTES) ---
     const exportarAPDF = () => {
         if (solicitudesFiltradas.length === 0) return alert("No hay datos para exportar.");
         const doc = new jsPDF('landscape'); 
@@ -123,7 +239,7 @@ const AdminDashboard = () => {
             const tieneSalida = Boolean(s.url_doc_salida || s.url_evidencia_externa);
             const resumenSoportes = tieneIngreso && tieneSalida ? 'Completos (2/2)' : tieneIngreso ? 'Solo Ingreso (1/2)' : tieneSalida ? 'Solo Salida' : 'Sin Soportes';
 
-            const rowData = [
+            tableRows.push([
                 s.id,
                 s.placa_vehiculo,
                 s.nombre_sede || 'General',
@@ -132,8 +248,7 @@ const AdminDashboard = () => {
                 resumenSoportes,
                 (s.necesidad_reportada || '').length > 30 ? s.necesidad_reportada.substring(0, 30) + '...' : (s.necesidad_reportada || ''),
                 new Date(s.fecha_creacion).toLocaleDateString()
-            ];
-            tableRows.push(rowData);
+            ]);
         });
 
         autoTable(doc, {
@@ -148,11 +263,7 @@ const AdminDashboard = () => {
     };
 
     const generarOrdenAutorizadaPDF = (solicitud) => {
-        let nombreDestino = solicitud.nombre_quien_recibe || '';
-        if (!nombreDestino) {
-            const destinoExterno = window.prompt("¿A qué taller externo se enviará el vehículo?\nDeje en blanco si es para el Taller Interno:");
-            nombreDestino = destinoExterno && destinoExterno.trim() !== "" ? destinoExterno.toUpperCase() : "TALLER INTERNO";
-        }
+        let nombreDestino = solicitud.nombre_quien_recibe || 'TALLER INTERNO / PROVEEDOR AUTORIZADO';
         const doc = new jsPDF({ format: 'letter' });
 
         doc.setFontSize(14); doc.setFont('helvetica', 'bold'); doc.text('IPS MUTUAL SAS', 196, 14, { align: 'right' });
@@ -203,52 +314,14 @@ const AdminDashboard = () => {
             doc.text('Fecha: _____/_____/202___  Hora: ______:______', 120, finalY + 14);
         }
 
-        const corteY = Math.max(135, finalY + 25);
-        doc.setDrawColor(150, 150, 150); doc.setLineDash([3, 3], 0); doc.line(10, corteY, 206, corteY);
-        doc.setFontSize(8); doc.setTextColor(150); doc.text('✂️ Corte por esta línea para ahorrar papel', 105, corteY + 4, { align: 'center' });
-
         doc.save(`Remision_Servicio_${solicitud.placa_vehiculo || 'ID'}_ID${solicitud.id}.pdf`);
-    };
-
-    const handleCrearUsuario = async (e) => {
-        e.preventDefault();
-        try {
-            await api.post('/admin/usuarios', nuevoUsuario);
-            alert('Usuario creado con éxito');
-            setNuevoUsuario({ nombre_completo: '', email: '', password: '', rol: 'Conductor', sede_id: '' });
-            cargarDatos();
-        } catch (error) { alert(`Error: ${error.response?.data?.msg || error.message}`); }
-    };
-
-    const handleCrearVehiculo = async (e) => {
-        e.preventDefault();
-        try {
-            await api.post('/vehiculos', nuevoVehiculo);
-            alert('Vehículo creado con éxito');
-            setNuevoVehiculo({ nombre: '', placa: '', marca: '', modelo: '', sede_id: '' });
-            cargarDatos();
-        } catch (error) { alert(`Error: ${error.response?.data?.msg || error.message}`); }
-    };
-
-    const handleCambiarSedeVehiculo = async (vehiculoId, nuevaSedeId) => {
-        try {
-            await api.put(`/vehiculos/${vehiculoId}/sede`, { sede_id: nuevaSedeId });
-            cargarDatos(); alert('Sede actualizada correctamente');
-        } catch (error) { alert('Error al cambiar la sede del vehículo'); }
-    };
-
-    const generarInforme = async () => {
-        if (!fechas.inicio || !fechas.fin) return alert("Por favor, selecciona un rango de fechas.");
-        try {
-            const res = await api.get(`/admin/informes/datos?fecha_inicio=${fechas.inicio}&fecha_fin=${fechas.fin}&sede_id=${filtroSede}`);
-            setDatosInforme(res.data);
-        } catch (error) { alert("No se pudo generar el informe."); }
     };
 
     const usuariosFiltrados = usuarios.filter(u => 
         u.nombre_completo?.toLowerCase().includes(busquedaUsuario.toLowerCase()) ||
         u.email?.toLowerCase().includes(busquedaUsuario.toLowerCase()) ||
-        u.rol?.toLowerCase().includes(busquedaUsuario.toLowerCase())
+        u.rol?.toLowerCase().includes(busquedaUsuario.toLowerCase()) ||
+        u.nombre_sede?.toLowerCase().includes(busquedaUsuario.toLowerCase())
     );
 
     const vehiculosFiltrados = vehiculos.filter(v => 
@@ -278,13 +351,11 @@ const AdminDashboard = () => {
     return (
         <main style={{ width: '100%', maxWidth: '1200px', margin: '0 auto', padding: '15px', backgroundColor: '#f4f7f6', minHeight: '100vh', boxSizing: 'border-box' }}>
             
-            {/* CABECERA ADMIN LIMPIA SIN BOTÓN SALIR DUPLICADO */}
             <header style={{ backgroundColor: 'white', padding: '15px 20px', borderRadius: '12px', boxShadow: '0 2px 5px rgba(0,0,0,0.05)', marginBottom: '20px' }}>
                 <h2 style={{ margin: 0, fontSize: '1.4rem', color: '#333' }}>Panel de Administración General</h2>
                 <span style={{ fontSize: '0.85rem', color: '#666' }}>Administrador: <strong>{user.nombre_completo || user.nombre || 'Admin'}</strong></span>
             </header>
 
-            {/* NAVEGACIÓN TABS */}
             <nav style={{ display: 'flex', gap: '10px', overflowX: 'auto', paddingBottom: '10px', marginBottom: '20px' }}>
                 <button onClick={() => setVista('dashboard')} style={{ padding: '10px 15px', borderRadius: '8px', border: 'none', fontWeight: 'bold', cursor: 'pointer', backgroundColor: vista === 'dashboard' ? '#0288d1' : '#e0e0e0', color: vista === 'dashboard' ? 'white' : '#333', whiteSpace: 'nowrap' }}>📊 Estado Flota</button>
                 <button onClick={() => setVista('archivo')} style={{ padding: '10px 15px', borderRadius: '8px', border: 'none', fontWeight: 'bold', cursor: 'pointer', backgroundColor: vista === 'archivo' ? '#f57c00' : '#e0e0e0', color: vista === 'archivo' ? 'white' : '#333', whiteSpace: 'nowrap' }}>📁 Gestión Archivo (2 Pasos)</button>
@@ -294,13 +365,10 @@ const AdminDashboard = () => {
                 <button onClick={() => setVista('vehiculos')} style={{ padding: '10px 15px', borderRadius: '8px', border: 'none', fontWeight: 'bold', cursor: 'pointer', backgroundColor: vista === 'vehiculos' ? '#0288d1' : '#e0e0e0', color: vista === 'vehiculos' ? 'white' : '#333', whiteSpace: 'nowrap' }}>🚑 Vehículos</button>
             </nav>
 
-            {/* --- VISTA 1: DASHBOARD --- */}
             {vista === 'dashboard' && <EstadoFlota />}
-
-            {/* --- VISTA ARCHIVO: REUTILIZA EL MÓDULO OFICIAL DE 2 DOCUMENTOS --- */}
             {vista === 'archivo' && <ArchivoDashboard />}
 
-            {/* --- VISTA 2: INFORMES --- */}
+            {/* --- VISTA INFORMES --- */}
             {vista === 'informes' && (
                 <article style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
                     <h3 style={{ marginTop: 0 }}>Generar Informes Estadísticos</h3>
@@ -321,7 +389,9 @@ const AdminDashboard = () => {
                             </select>
                         </div>
                     </div>
-                    <button onClick={generarInforme} style={{ padding: '12px 24px', backgroundColor: '#2e7d32', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>Actualizar Gráficos</button>
+                    <button onClick={generarInforme} disabled={procesandoAccion} style={{ padding: '12px 24px', backgroundColor: procesandoAccion ? '#9e9e9e' : '#2e7d32', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: procesandoAccion ? 'not-allowed' : 'pointer' }}>
+                        {procesandoAccion ? 'Generando...' : 'Actualizar Gráficos'}
+                    </button>
                     
                     {datosInforme && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '20px', marginTop: '30px' }}>
@@ -338,73 +408,168 @@ const AdminDashboard = () => {
                 </article>
             )}
 
-            {/* --- VISTA 3: USUARIOS --- */}
+            {/* --- VISTA USUARIOS CON BLINDAJE ADMINISTRATIVO --- */}
             {vista === 'usuarios' && (
                 <article style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
-                    <h3 style={{ marginTop: 0 }}>Gestión de Usuarios</h3>
+                    <h3 style={{ marginTop: 0 }}>Gestión de Usuarios y Accesos ({usuariosFiltrados.length})</h3>
                     <form onSubmit={handleCrearUsuario} style={{ backgroundColor: '#f9f9f9', padding: '20px', borderRadius: '8px', marginBottom: '20px' }}>
                         <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap', marginBottom: '15px' }}>
                             <input type="text" placeholder="Nombre completo" value={nuevoUsuario.nombre_completo} onChange={e => setNuevoUsuario({...nuevoUsuario, nombre_completo: e.target.value})} required style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}/>
-                            <input type="email" placeholder="Email" value={nuevoUsuario.email} onChange={e => setNuevoUsuario({...nuevoUsuario, email: e.target.value})} required style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}/>
+                            <input type="email" placeholder="Correo electrónico" value={nuevoUsuario.email} onChange={e => setNuevoUsuario({...nuevoUsuario, email: e.target.value})} required style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}/>
                         </div>
                         <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap', marginBottom: '15px' }}>
-                            <input type="password" placeholder="Contraseña" value={nuevoUsuario.password} onChange={e => setNuevoUsuario({...nuevoUsuario, password: e.target.value})} required style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}/>
+                            <input type="password" placeholder="Contraseña inicial (mín. 5 caracteres)" value={nuevoUsuario.password} onChange={e => setNuevoUsuario({...nuevoUsuario, password: e.target.value})} required minLength={5} style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}/>
                             <select value={nuevoUsuario.rol} onChange={e => setNuevoUsuario({...nuevoUsuario, rol: e.target.value})} required style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}>
                                 <option value="Conductor">Conductor</option>
                                 <option value="Taller">Taller</option>
                                 <option value="Coordinacion">Coordinacion</option>
-                                <option value="Admin">Admin</option>
                                 <option value="Archivo">Archivo</option>
+                                <option value="Admin">Admin</option>
                             </select>
                         </div>
                         <select value={nuevoUsuario.sede_id} onChange={e => setNuevoUsuario({...nuevoUsuario, sede_id: e.target.value})} required style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #ccc', marginBottom: '15px', boxSizing: 'border-box' }}>
                             <option value="">-- Selecciona una Sede --</option>
                             {sedes.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}
                         </select>
-                        <button type="submit" style={{ padding: '12px 24px', backgroundColor: '#0288d1', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>Crear Usuario</button>
+                        <button type="submit" disabled={procesandoAccion} style={{ padding: '12px 24px', backgroundColor: procesandoAccion ? '#9e9e9e' : '#0288d1', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: procesandoAccion ? 'not-allowed' : 'pointer' }}>
+                            {procesandoAccion ? 'Guardando...' : '➕ Crear Usuario'}
+                        </button>
                     </form>
                     
-                    <input type="search" placeholder="🔍 Buscar usuario..." value={busquedaUsuario} onChange={(e) => setBusquedaUsuario(e.target.value)} style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ccc', marginBottom: '15px', boxSizing: 'border-box' }} />
+                    <input type="search" placeholder="🔍 Buscar por nombre, correo, rol o sede..." value={busquedaUsuario} onChange={(e) => setBusquedaUsuario(e.target.value)} style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ccc', marginBottom: '15px', boxSizing: 'border-box' }} />
 
                     <div style={{ overflowX: 'auto' }}>
-                        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.9rem' }}>
                             <thead>
                                 <tr style={{ backgroundColor: '#eeeeee' }}>
-                                    <th style={{ padding: '12px', borderBottom: '2px solid #ccc' }}>Nombre</th>
-                                    <th style={{ padding: '12px', borderBottom: '2px solid #ccc' }}>Email</th>
+                                    <th style={{ padding: '12px', borderBottom: '2px solid #ccc' }}>Usuario / Email</th>
                                     <th style={{ padding: '12px', borderBottom: '2px solid #ccc' }}>Rol</th>
-                                    <th style={{ padding: '12px', borderBottom: '2px solid #ccc' }}>Sede</th>
+                                    <th style={{ padding: '12px', borderBottom: '2px solid #ccc' }}>Sede Asignada</th>
+                                    <th style={{ padding: '12px', borderBottom: '2px solid #ccc' }}>Estado</th>
+                                    <th style={{ padding: '12px', borderBottom: '2px solid #ccc', textAlign: 'right' }}>Acciones de Seguridad</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {usuariosFiltrados.length > 0 ? usuariosFiltrados.map(u => (
-                                    <tr key={u.id} style={{ borderBottom: '1px solid #eee' }}>
-                                        <td style={{ padding: '12px' }}>{u.nombre_completo}</td>
-                                        <td style={{ padding: '12px' }}>{u.email}</td>
-                                        <td style={{ padding: '12px' }}>{u.rol}</td>
-                                        <td style={{ padding: '12px' }}>{u.nombre_sede || 'N/A'}</td>
-                                    </tr>
-                                )) : <tr><td colSpan="4" style={{textAlign: 'center', padding: '15px'}}>No se encontraron usuarios.</td></tr>}
+                                {usuariosFiltrados.length > 0 ? usuariosFiltrados.map(u => {
+                                    const estaActivo = u.activo !== false;
+                                    return (
+                                        <tr key={u.id} style={{ borderBottom: '1px solid #eee', opacity: estaActivo ? 1 : 0.6, backgroundColor: estaActivo ? 'transparent' : '#fafafa' }}>
+                                            <td style={{ padding: '12px' }}>
+                                                <strong>{u.nombre_completo}</strong><br />
+                                                <small style={{ color: '#666' }}>{u.email}</small>
+                                            </td>
+                                            <td style={{ padding: '12px' }}>
+                                                <select
+                                                    value={u.rol}
+                                                    disabled={procesandoAccion}
+                                                    onChange={(e) => handleActualizarRolSede(u, e.target.value, u.sede_id)}
+                                                    style={{ padding: '6px', borderRadius: '6px', border: '1px solid #ccc', fontSize: '0.85rem' }}
+                                                >
+                                                    <option value="Conductor">Conductor</option>
+                                                    <option value="Taller">Taller</option>
+                                                    <option value="Coordinacion">Coordinacion</option>
+                                                    <option value="Archivo">Archivo</option>
+                                                    <option value="Admin">Admin</option>
+                                                </select>
+                                            </td>
+                                            <td style={{ padding: '12px' }}>
+                                                <select
+                                                    value={u.sede_id || ''}
+                                                    disabled={procesandoAccion}
+                                                    onChange={(e) => handleActualizarRolSede(u, u.rol, e.target.value)}
+                                                    style={{ padding: '6px', borderRadius: '6px', border: '1px solid #ccc', fontSize: '0.85rem' }}
+                                                >
+                                                    <option value="">Global / Sin Sede</option>
+                                                    {sedes.map(sede => <option key={sede.id} value={sede.id}>{sede.nombre}</option>)}
+                                                </select>
+                                            </td>
+                                            <td style={{ padding: '12px' }}>
+                                                <span style={{ backgroundColor: estaActivo ? '#e8f5e9' : '#ffebee', color: estaActivo ? '#2e7d32' : '#c62828', padding: '4px 10px', borderRadius: '12px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                                                    {estaActivo ? 'Activo' : 'Inactivo'}
+                                                </span>
+                                            </td>
+                                            <td style={{ padding: '12px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setModalPassword({ abierto: true, usuario: u, nuevaPassword: '' })}
+                                                    style={{ marginRight: '8px', padding: '6px 10px', backgroundColor: '#e3f2fd', color: '#1565c0', border: '1px solid #90caf9', borderRadius: '6px', fontWeight: 'bold', fontSize: '0.8rem', cursor: 'pointer' }}
+                                                >
+                                                    🔑 Clave
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={procesandoAccion}
+                                                    onClick={() => handleToggleEstadoUsuario(u)}
+                                                    style={{ padding: '6px 10px', backgroundColor: estaActivo ? '#ffebee' : '#e8f5e9', color: estaActivo ? '#c62828' : '#2e7d32', border: `1px solid ${estaActivo ? '#ef9a9a' : '#a5d6a7'}`, borderRadius: '6px', fontWeight: 'bold', fontSize: '0.8rem', cursor: 'pointer' }}
+                                                >
+                                                    {estaActivo ? '🚫 Desactivar' : '✅ Reactivar'}
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    );
+                                }) : <tr><td colSpan="5" style={{textAlign: 'center', padding: '15px'}}>No se encontraron usuarios.</td></tr>}
                             </tbody>
                         </table>
                     </div>
                 </article>
             )}
+
+            {/* MODAL PROPIO PARA CAMBIO DE CONTRASEÑA (SIN WINDOW.PROMPT) */}
+            {modalPassword.abierto && (
+                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 9999, padding: '15px' }}>
+                    <div style={{ backgroundColor: 'white', padding: '25px', borderRadius: '12px', width: '100%', maxWidth: '420px', boxShadow: '0 10px 25px rgba(0,0,0,0.2)' }}>
+                        <h4 style={{ margin: '0 0 8px 0', color: '#1565c0' }}>🔑 Restablecer Contraseña</h4>
+                        <p style={{ margin: '0 0 15px 0', fontSize: '0.9rem', color: '#555' }}>
+                            Asignar nueva clave para <strong>{modalPassword.usuario?.nombre_completo}</strong> ({modalPassword.usuario?.email})
+                        </p>
+                        <form onSubmit={handleGuardarNuevaPassword}>
+                            <input
+                                type="password"
+                                placeholder="Escribe la nueva contraseña..."
+                                value={modalPassword.nuevaPassword}
+                                onChange={(e) => setModalPassword({ ...modalPassword, nuevaPassword: e.target.value })}
+                                required
+                                minLength={5}
+                                autoFocus
+                                style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ccc', marginBottom: '15px', boxSizing: 'border-box' }}
+                            />
+                            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setModalPassword({ abierto: false, usuario: null, nuevaPassword: '' })}
+                                    style={{ padding: '10px 16px', backgroundColor: '#eee', color: '#333', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}
+                                >
+                                    Cancelar
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={procesandoAccion}
+                                    style={{ padding: '10px 18px', backgroundColor: '#1565c0', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: procesandoAccion ? 'not-allowed' : 'pointer' }}
+                                >
+                                    {procesandoAccion ? 'Guardando...' : 'Guardar Clave'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
             
-            {/* --- VISTA 4: VEHÍCULOS --- */}
+            {/* --- VISTA VEHÍCULOS --- */}
             {vista === 'vehiculos' && (
                 <article style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
-                    <h3 style={{ marginTop: 0 }}>Gestión de Vehículos</h3>
+                    <h3 style={{ marginTop: 0 }}>Gestión de Vehículos ({vehiculosFiltrados.length})</h3>
                     <form onSubmit={handleCrearVehiculo} style={{ backgroundColor: '#f9f9f9', padding: '20px', borderRadius: '8px', marginBottom: '20px' }}>
                          <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap', marginBottom: '15px' }}>
                            <input type="text" placeholder="Nombre (ej: Ambulancia 02)" value={nuevoVehiculo.nombre} onChange={e => setNuevoVehiculo({...nuevoVehiculo, nombre: e.target.value})} required style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}/>
-                           <input type="text" placeholder="Placa" value={nuevoVehiculo.placa} onChange={e => setNuevoVehiculo({...nuevoVehiculo, placa: e.target.value})} required style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}/>
+                           <input type="text" placeholder="Placa" value={nuevoVehiculo.placa} onChange={e => setNuevoVehiculo({...nuevoVehiculo, placa: e.target.value.toUpperCase()})} required style={{ flex: 1, minWidth: '200px', padding: '10px', borderRadius: '8px', border: '1px solid #ccc' }}/>
                          </div>
                          <select value={nuevoVehiculo.sede_id} onChange={e => setNuevoVehiculo({...nuevoVehiculo, sede_id: e.target.value})} required style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #ccc', marginBottom: '15px', boxSizing: 'border-box' }}>
                            <option value="">-- Selecciona una Sede --</option>
                            {sedes.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}
                          </select>
-                         <button type="submit" style={{ padding: '12px 24px', backgroundColor: '#0288d1', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>Crear Vehículo</button>
+                         <button type="submit" disabled={procesandoAccion} style={{ padding: '12px 24px', backgroundColor: procesandoAccion ? '#9e9e9e' : '#0288d1', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: procesandoAccion ? 'not-allowed' : 'pointer' }}>
+                             {procesandoAccion ? 'Guardando...' : '➕ Crear Vehículo'}
+                         </button>
                     </form>
 
                     <input type="search" placeholder="🔍 Buscar placa o vehículo..." value={busquedaVehiculo} onChange={(e) => setBusquedaVehiculo(e.target.value)} style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ccc', marginBottom: '15px', boxSizing: 'border-box' }}/>
@@ -424,7 +589,7 @@ const AdminDashboard = () => {
                                         <td style={{ padding: '12px' }}>{v.nombre}</td>
                                         <td style={{ padding: '12px' }}><strong>{v.placa}</strong></td>
                                         <td style={{ padding: '12px' }}>
-                                            <select value={v.sede_id || ''} onChange={(e) => handleCambiarSedeVehiculo(v.id, e.target.value)} style={{ padding: '8px', borderRadius: '6px', border: '1px solid #ccc', width: '100%' }}>
+                                            <select disabled={procesandoAccion} value={v.sede_id || ''} onChange={(e) => handleCambiarSedeVehiculo(v.id, e.target.value)} style={{ padding: '8px', borderRadius: '6px', border: '1px solid #ccc', width: '100%' }}>
                                                 <option value="" disabled>Seleccionar...</option>
                                                 {sedes.map(sede => ( <option key={sede.id} value={sede.id}>{sede.nombre}</option> ))}
                                             </select>
@@ -437,7 +602,7 @@ const AdminDashboard = () => {
                 </article>
             )}
 
-            {/* --- VISTA 5: SOLICITUDES Y AUDITORÍA --- */}
+            {/* --- VISTA SOLICITUDES Y AUDITORÍA --- */}
             {vista === 'solicitudes' && (
                 <article style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', marginBottom: '20px', gap: '15px' }}>
@@ -505,8 +670,6 @@ const AdminDashboard = () => {
                                 
                                 <div style={{ padding: '20px', backgroundColor: 'white' }}>
                                     <div style={{ borderLeft: '3px solid #e0e0e0', paddingLeft: '20px', marginLeft: '10px' }}>
-                                        
-                                        {/* --- LÍNEA DE TIEMPO DEL TICKET --- */}
                                         <div style={{ position: 'relative', marginBottom: '20px' }}>
                                             <span style={{ position: 'absolute', left: '-28px', top: '0', color: '#0288d1', fontSize: '1.2rem', backgroundColor: 'white' }}>●</span>
                                             <p style={{ margin: 0, color: '#0288d1', fontSize: '1rem' }}><strong>1. Solicitud Inicial</strong></p>
@@ -559,7 +722,6 @@ const AdminDashboard = () => {
                                         </div>
                                         )}
 
-                                        {/* --- PASO 6. GESTIÓN DOCUMENTAL --- */}
                                         {(s.url_doc_ingreso || s.url_doc_salida || s.url_evidencia_externa) && (
                                         <div style={{ position: 'relative', marginBottom: '15px' }}>
                                             <span style={{ position: 'absolute', left: '-28px', top: '0', color: '#9c27b0', fontSize: '1.2rem', backgroundColor: 'white' }}>●</span>
@@ -580,7 +742,6 @@ const AdminDashboard = () => {
                                         )}
                                     </div>
 
-                                    {/* BOTÓN PARA DESCARGAR ORDEN AUTORIZADA EN CUALQUIER MOMENTO */}
                                     {permiteOrdenPDF && (
                                         <div style={{ marginTop: '15px', borderTop: '1px dashed #ddd', paddingTop: '15px' }}>
                                             <button onClick={() => generarOrdenAutorizadaPDF(s)} style={{ padding: '8px 16px', backgroundColor: '#e8f5e9', color: '#2e7d32', border: '1px solid #2e7d32', borderRadius: '6px', fontWeight: 'bold', fontSize: '0.85rem', cursor: 'pointer' }}>
